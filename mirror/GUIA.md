@@ -46,13 +46,17 @@ Rocket Loader. Por eso el método recomendado añade una fase de post-proceso.
 
 ## 2. Método recomendado y por qué
 
-**wget (rastreo) + `localize.py` (conversión) + `verify.py` (auditoría).**
+**Rastreo (wget o `crawl.py`) + `localize.py` (conversión) + `verify.py` (auditoría).**
 
 - **wget** porque el sitio es estático y enlazado: la recursión clásica lo cubre
   entero, y wget trae de serie reanudación (`--continue`), control de ritmo
   (`--wait --random-wait --limit-rate`) y captura de recursos (`--page-requisites`).
   HTTrack también sirve, pero wget es más predecible con los CDN y más fácil de
   reanudar sin caché propia.
+- **`crawl.py`** es el mismo rastreo escrito en Python puro, para cuando wget no
+  está instalado (caso típico en Windows). Mismas exclusiones, mismo ritmo, mismo
+  respeto de `robots.txt`, misma estructura de salida `raw/<host>/…`, y una ventaja:
+  analiza el CSS dentro de `<style>`, así que los fondos se descargan ya en la fase 1.
 - **`localize.py`** hace lo que ni wget ni HTTrack hacen: fusiona `coolstar.org` +
   `www.coolstar.org` en un solo árbol, reescribe `url()` dentro de `<style>` y de
   atributos `style=`, baja los recursos que sólo aparecen ahí (los fondos), sigue la
@@ -70,8 +74,18 @@ para existir (la tabla de dispositivos se genera con datos que ya están en
 ## 3. Ejecución — una sola pasada
 
 El procedimiento es **idéntico en los tres sistemas**; sólo cambian la instalación
-de dependencias y el envoltorio. Requisitos: **wget ≥ 1.18** y **Python ≥ 3.9**
-(sin librerías externas).
+de dependencias y el envoltorio.
+
+**Requisitos: sólo Python ≥ 3.9** (sin librerías externas). `wget` ≥ 1.18 es
+**opcional**: si está instalado se usa por defecto, y si no, el kit rastrea con su
+propio motor en Python (`crawl.py`), que produce el mismo resultado. En Windows esto
+evita por completo el problema de instalar wget.
+
+| Motor | Cuándo | Comando |
+|---|---|---|
+| `auto` (por defecto) | usa wget si existe, si no Python | `mirror.py` |
+| `python` | **sólo Python**, sin instalar nada más | `mirror.py --engine python` |
+| `wget` | forzar wget | `mirror.py --engine wget` |
 
 ### 3.1 Linux
 
@@ -102,18 +116,51 @@ de WSL y es accesible desde Windows en `\\wsl$\Ubuntu\home\<usuario>\coolstar-of
 
 ### 3.4 Windows — opción B: nativo (PowerShell)
 
+**Paso 1 — Python (lo único imprescindible).** Añade siempre `--source winget`:
+
 ```powershell
-winget install --id JernejSimoncic.Wget -e
-winget install --id Python.Python.3.12 -e
-# cierra y reabre PowerShell para que el PATH se refresque
-cd C:\ruta\al\repo
+winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+```
+
+> **¿Por qué `--source winget`?** Sin él, winget consulta también el origen
+> `msstore`, que puede responder `0x8a15003b : Rest API internal error`. Ese fallo es
+> del servicio de Microsoft Store, no de tu equipo: al fijar `--source winget` la
+> búsqueda se hace sólo en el origen que sí funciona y la instalación continúa.
+> Si el aviso persiste, puedes desactivar ese origen: `winget source remove --name msstore`
+> (se restaura con `winget source reset --force`).
+
+**Paso 2 — lanzar el kit.** No hace falta wget:
+
+```powershell
+cd D:\Proyectos\Github\coolstar
 powershell -ExecutionPolicy Bypass -File .\mirror\mirror.ps1 -WorkDir D:\coolstar-offline
 ```
 
+`mirror.ps1` refresca el `PATH` desde el registro, así que **no necesitas cerrar y
+reabrir la terminal** después de instalar Python. Si detecta que falta wget, avisa y
+sigue con el motor de Python. Para forzarlo explícitamente:
+
+```powershell
+py .\mirror\mirror.py --engine python --workdir D:\coolstar-offline
+```
+
+**Paso 3 (opcional) — wget.** Sólo si lo prefieres:
+
+```powershell
+winget install --id JernejSimoncic.Wget -e --source winget --accept-package-agreements --accept-source-agreements
+```
+
+Es un paquete *portable*: se instala en
+`%LOCALAPPDATA%\Microsoft\WinGet\Packages\JernejSimoncic.Wget_…\wget.exe` con un
+acceso en `%LOCALAPPDATA%\Microsoft\WinGet\Links`. El kit busca ahí automáticamente,
+además de en el `PATH`, GnuWin32, Chocolatey y Scoop.
+
 ### 3.5 Qué hace el comando
 
-1. **Fase 1** — wget rastrea desde las semillas de `mirror/seeds.txt`, con 1 s de
-   espera media entre peticiones y 400 kB/s de techo, guardando en `raw/`.
+1. **Fase 1** — rastreo desde las semillas de `mirror/seeds.txt`, con 1 s de espera
+   media entre peticiones y 400 kB/s de techo, guardando en `raw/`. Con wget o con
+   `crawl.py`; este último además analiza el CSS en línea, así que los fondos se
+   bajan ya en esta fase.
 2. **Fase 2** — `localize.py` construye `site/`: fusiona hosts, baja lo que falte
    (fondos, fuentes, CDN) y reescribe todas las referencias a rutas relativas.
 3. **Fase 3** — `verify.py` audita. Salida esperada: `RESULTADO: copia autosuficiente ✔`.
@@ -138,18 +185,22 @@ coolstar-offline/
 
 ### 3.6 Reanudar si se corta
 
-Vuelve a lanzar **el mismo comando**. wget usa `--continue` (no repite lo bajado) y
+Vuelve a lanzar **el mismo comando**. wget usa `--continue`, el motor Python
+reutiliza los ficheros ya guardados (los lee de disco y sólo pide lo que falta) y
 `localize.py` no vuelve a descargar lo que ya está en `site/` ni deshace lo ya
 convertido. Para repetir sólo la conversión y la auditoría, sin red:
 
 ```bash
-python3 mirror/mirror.py --workdir "$HOME/coolstar-offline" --skip-wget --offline
+python3 mirror/mirror.py --workdir "$HOME/coolstar-offline" --skip-crawl --offline
 ```
+(`--skip-wget` sigue funcionando como alias.)
 
-### 3.7 Ver el comando wget exacto sin ejecutarlo
+### 3.7 Ver el plan o el comando exacto sin ejecutarlo
 
 ```bash
-python3 mirror/mirror.py --dry-run
+python3 mirror/mirror.py --dry-run                    # motor que toque
+python3 mirror/mirror.py --engine wget --dry-run      # comando wget literal
+python3 mirror/mirror.py --engine python --dry-run    # semillas, hosts y ritmo
 ```
 
 ---
@@ -203,7 +254,20 @@ mkdir D:\coolstar-offline\raw, D:\coolstar-offline\site, D:\coolstar-offline\log
 wget.exe --recursive --level=inf --page-requisites --adjust-extension --span-hosts --domains=www.coolstar.org,coolstar.org,chimera.coolstar.org,cdnjs.cloudflare.com,code.jquery.com,fonts.googleapis.com,fonts.gstatic.com,cdn.jsdelivr.net,maxcdn.bootstrapcdn.com,ajax.googleapis.com --reject-regex="/publicrepo/.+|/chromebook/driverlicense/|/chromebook/updater/|/sdks\.html|/cdn-cgi/|\?device=|\.(deb|udeb|ddeb)(\?|$)" --restrict-file-names=windows --continue --tries=3 --timeout=30 --waitretry=5 --retry-connrefused --wait=1 --random-wait --limit-rate=400k --user-agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" --directory-prefix="D:\coolstar-offline\raw" --input-file="mirror\seeds.txt" --output-file="D:\coolstar-offline\logs\wget.log" https://www.coolstar.org/
 ```
 
-### 4.3 Fases 2 y 3 (igual en los tres sistemas)
+### 4.3 Fase 1 sin wget (Python puro, cualquier sistema)
+
+```bash
+python3 mirror/crawl.py --raw ~/coolstar-offline/raw --seeds mirror/seeds.txt --log ~/coolstar-offline/logs/crawl.log
+```
+```powershell
+py mirror\crawl.py --raw D:\coolstar-offline\raw --seeds mirror\seeds.txt --log D:\coolstar-offline\logs\crawl.log
+```
+
+Mismas garantías que la fase 1 con wget: lista de hosts permitidos, exclusiones,
+respeto de `robots.txt`, 1 s entre peticiones, techo de 400 kB/s, reintentos y
+reanudación (si el fichero ya está en `raw/`, no se vuelve a pedir).
+
+### 4.4 Fases 2 y 3 (igual en los tres sistemas)
 
 ```bash
 python3 mirror/localize.py --raw ~/coolstar-offline/raw --out ~/coolstar-offline/site
@@ -214,7 +278,7 @@ py mirror\localize.py --raw D:\coolstar-offline\raw --out D:\coolstar-offline\si
 py mirror\verify.py   --site D:\coolstar-offline\site
 ```
 
-### 4.4 Atajo de una sola orden (fidelidad parcial)
+### 4.5 Atajo de una sola orden con wget (fidelidad parcial)
 
 Si sólo quieres algo rápido y aceptas perder los fondos y parte de los iconos:
 
@@ -310,6 +374,7 @@ sirviéndose por HTTP que con `file://`.
 | **Endpoint PHP** `/chromebook/updater/updater.php` | No se descarga (excluido). | Nada que hacer: sólo lo usa la herramienta de firmware, no la navegación. |
 | **Repositorio APT** `/publicrepo/` | Sólo se guarda la portada; los `.deb` se excluyen a propósito (podrían ser decenas de miles de ficheros). | Si quieres los paquetes, es una tarea aparte y explícita, no un espejado web. |
 | **`/sdks.html`** | No se descarga: `robots.txt` lo prohíbe. | Respétalo. Sólo con permiso explícito del autor: `--ignore-robots`. |
+| **Páginas excluidas** (robots, licencias, APT) | Su enlace se reescribe a la **URL absoluta del sitio real**, no a una ruta local rota. Quedan listadas en `informe-localizacion.json` → `enlaces_excluidos_que_apuntan_al_sitio_real`. | Ábrelas online si las necesitas. |
 | **Descargas alojadas fuera** (GitHub `.ipa`, Mega, Windows Update, drivers de Intel/AMD/Realtek) | Los enlaces siguen siendo externos; no se descargan los binarios ajenos. | Descárgalos aparte si los necesitas. Están listados en `informe-verificacion.json`. |
 | **Widget de Patreon** en `/electra/` | El `iframe` queda vacío. | Es contenido de terceros en vivo; no es archivable. |
 | **Foro, Discord, tienda** (`forum.chrultrabook.com`, `discord.gg`, `shop.fyralabs.com`) | Enlaces externos normales. | Requieren conexión. |
@@ -336,6 +401,63 @@ redistribuyas sin permiso.
 ```bash
 python3 mirror/tests/run_tests.py
 ```
-12 tests sobre un fixture que replica la estructura real (hosts mezclados, CSS en
+**20 tests** sobre un fixture que replica la estructura real (hosts mezclados, CSS en
 línea, CDN, Google Fonts → gstatic, Cloudflare, `?device=`, `srcset`, subdominio,
-binarios con espacios). No sale a Internet: levanta un servidor HTTP local.
+binarios con espacios, `robots.txt`, repositorio APT y zona con login). Cubren los dos
+motores de rastreo y el orquestador completo (`--engine python`). No salen a Internet:
+levantan un servidor HTTP local que hace de sitio original.
+
+---
+
+## 10. Resolución de problemas
+
+### `Failed when searching source: msstore` / `0x8a15003b : Rest API internal error`
+
+El origen `msstore` de winget está fallando. **No es un problema de tu equipo.**
+Fija el origen bueno:
+
+```powershell
+winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+winget install --id JernejSimoncic.Wget -e --source winget --accept-package-agreements --accept-source-agreements
+```
+
+Si sigue molestando: `winget source remove --name msstore` (para restaurarlo después,
+`winget source reset --force`). Y si `winget` no existe en tu sistema, instala Python
+desde python.org marcando *Add python.exe to PATH*: el kit no necesita winget.
+
+### `No se encuentra 'wget'`
+
+Ya no es un bloqueo: el kit sigue con su motor de Python. Si quieres forzarlo:
+
+```powershell
+py .\mirror\mirror.py --engine python --workdir D:\coolstar-offline
+```
+
+Si acabas de instalar wget y no lo detecta, cierra y reabre la terminal (o usa
+`mirror.ps1`, que refresca el `PATH` solo). También puedes indicar la ruta exacta:
+
+```powershell
+py .\mirror\mirror.py --engine wget --wget "$env:LOCALAPPDATA\Microsoft\WinGet\Links\wget.exe" --workdir D:\coolstar-offline
+```
+
+### `python` abre Microsoft Store en vez de ejecutar
+
+Es el alias de ejecución de aplicaciones de Windows. Instala Python de verdad
+(comando de arriba) o usa el lanzador `py`. `mirror.ps1` comprueba que el intérprete
+responde `Python 3` antes de usarlo, para no caer en ese alias.
+
+### `winget` no se reconoce como comando
+
+Instala *App Installer* desde Microsoft Store, o sáltate winget: Python desde
+python.org es suficiente.
+
+### La fase 1 devuelve 403 o páginas "Just a moment…"
+
+Cloudflare está desafiando al cliente. Exporta las cookies del navegador con una
+extensión tipo "Get cookies.txt" y usa `--cookies ruta\cookies.txt` (motor wget), o
+prueba HTTrack (§5).
+
+### Quiero empezar de cero
+
+Borra `coolstar-offline/raw` y `coolstar-offline/site`. Los informes y
+`mapa-recursos.json` se regeneran solos.

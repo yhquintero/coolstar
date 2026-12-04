@@ -28,13 +28,21 @@ sys.path.insert(0, str(TESTS.parent))
 sys.path.insert(0, str(TESTS))
 
 import verify                                   # noqa: E402
+from crawl import Crawler                       # noqa: E402
 from localize import Localizer, load_config     # noqa: E402
-from make_fixture import build_raw, build_server_tree  # noqa: E402
+from make_fixture import (build_full_server_tree, build_raw,  # noqa: E402
+                          build_server_tree)
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def guess_type(self, path):
+        # Google Fonts sirve CSS sin extensión (/css?family=…)
+        if "fonts.googleapis.com" in str(path):
+            return "text/css"
+        return super().guess_type(path)
 
 
 class LocalLocalizer(Localizer):
@@ -190,6 +198,150 @@ class Pipeline(unittest.TestCase):
         html = (out / "chromebook/index.html").read_text(encoding="utf-8")
         # la reescritura funciona igual aunque el recurso no se pueda bajar
         self.assertIn("url('../images/wallpaper-chromebook.jpg')", html)
+
+
+class LocalCrawler(Crawler):
+    """Apunta el rastreo al servidor de pruebas local."""
+    port = 0
+
+    def url_for_fetch(self, url: str) -> str:
+        u = urllib.parse.urlsplit(url)
+        return f"http://127.0.0.1:{self.port}/{u.netloc}{u.path}" + (f"?{u.query}" if u.query else "")
+
+
+class PythonEngine(unittest.TestCase):
+    """El motor sin wget debe producir el mismo resultado final que el de wget."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="coolstar-crawl-"))
+        cls.raw = cls.tmp / "raw"
+        cls.site = cls.tmp / "site"
+        cls.srvroot = cls.tmp / "server"
+        build_full_server_tree(cls.srvroot)
+
+        handler = functools.partial(Quiet, directory=str(cls.srvroot))
+        socketserver.TCPServer.allow_reuse_address = True
+        cls.httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
+        cls.port = cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+        cfg = load_config(TESTS.parent / "config.json")
+        cfg["rate"]["asset_delay_seconds"] = 0
+        LocalCrawler.port = cls.port
+        LocalLocalizer.port = cls.port
+        seeds = [l.strip() for l in (TESTS.parent / "seeds.txt").read_text().splitlines()
+                 if l.strip() and not l.startswith("#")]
+        cls.crawler = LocalCrawler(cfg, cls.raw, seeds, fast=True, verbose=False)
+        cls.stats = cls.crawler.run()
+        cls.loc = LocalLocalizer(cfg, cls.raw, cls.site, verbose=False)
+        cls.loc.run()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_20_paginas_y_recursos(self):
+        for rel in ("index.html", "iOS.html", "chromebook/index.html",
+                    "chromebook/windows-install.html", "electra/index.html",
+                    "electra1112/index.html", "publicrepo/index.html"):
+            self.assertTrue((self.raw / "www.coolstar.org" / rel).is_file(), rel)
+
+    def test_21_css_en_linea_ya_en_fase1(self):
+        """Ventaja sobre wget: los fondos de <style> se bajan en el rastreo."""
+        self.assertTrue((self.raw / "www.coolstar.org/images/wallpaper-chromebook.jpg").is_file())
+        self.assertTrue((self.raw / "www.coolstar.org/images/wallpaper-chromebook.webp").is_file())
+        self.assertTrue((self.raw / "www.coolstar.org/images/wallpaper-yosemite.jpg").is_file())
+
+    def test_22_respeta_robots(self):
+        # /sdks.html está además en los filtros; /privado/ sólo lo protege robots.txt
+        self.assertFalse((self.raw / "www.coolstar.org/sdks.html").exists())
+        self.assertFalse((self.raw / "www.coolstar.org/privado/index.html").exists())
+        self.assertTrue(any("/privado/" in u for u in self.stats["omitidas_por_robots"]),
+                        self.stats["omitidas_por_robots"])
+        html = (self.site / "index.html").read_text(encoding="utf-8")
+        self.assertIn("https://www.coolstar.org/sdks.html", html)  # enlace al sitio real
+        self.assertIn("https://www.coolstar.org/privado/", html)
+
+    def test_23_exclusiones(self):
+        self.assertFalse(list(self.raw.rglob("*.deb")), "el repositorio APT no se descarga")
+        self.assertFalse(list(self.raw.rglob("*driverlicense*")), "la zona con login se excluye")
+        self.assertTrue((self.raw / "www.coolstar.org/publicrepo/index.html").is_file())
+
+    def test_24_cdn_y_fuentes(self):
+        self.assertTrue((self.raw / "cdnjs.cloudflare.com/ajax/libs/materialize/0.97.0/css/materialize.min.css").is_file())
+        self.assertTrue(list((self.raw / "fonts.googleapis.com").glob("css%3F*")),
+                        "el CSS de Google Fonts se guarda con la query codificada")
+        self.assertTrue((self.raw / "coolstar.org/chromebook/downloads/drivers/alc5645 audio.exe").is_file())
+
+    def test_25_resultado_final_auditable(self):
+        rc = verify.main(["--site", str(self.site), "--report", str(self.tmp / "v.json")])
+        data = json.loads((self.tmp / "v.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["enlaces_locales_rotos"], 0, data["rotos_detalle"][:10])
+        self.assertEqual(data["recursos_externos_pendientes"], 0, data["recursos_externos_detalle"][:10])
+        self.assertEqual(rc, 0)
+
+    def test_26_reanudar_no_repite_descargas(self):
+        cfg = load_config(TESTS.parent / "config.json")
+        LocalCrawler.port = self.port
+        seeds = [l.strip() for l in (TESTS.parent / "seeds.txt").read_text().splitlines()
+                 if l.strip() and not l.startswith("#")]
+        again = LocalCrawler(cfg, self.raw, seeds, fast=True, verbose=False)
+        stats = again.run()
+        self.assertEqual(stats["descargadas"], 0, "al reanudar no debe volver a bajar nada")
+        self.assertGreater(stats["reutilizadas_de_pasadas_anteriores"], 0)
+
+
+class Orchestrator(unittest.TestCase):
+    """mirror.py --engine python de punta a punta (las 3 fases y sus informes)."""
+
+    def test_27_orquestador_sin_wget(self):
+        import mirror as orchestrator
+
+        tmp = Path(tempfile.mkdtemp(prefix="coolstar-orch-"))
+        srvroot = tmp / "server"
+        build_full_server_tree(srvroot)
+        handler = functools.partial(Quiet, directory=str(srvroot))
+        socketserver.TCPServer.allow_reuse_address = True
+        httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+        def hook(self, url):
+            u = urllib.parse.urlsplit(url)
+            return f"http://127.0.0.1:{port}/{u.netloc}{u.path}" + (f"?{u.query}" if u.query else "")
+
+        orig_c, orig_l = Crawler.url_for_fetch, Localizer.url_for_fetch
+        Crawler.url_for_fetch = hook
+        Localizer.url_for_fetch = hook
+        cfg = load_config(TESTS.parent / "config.json")
+        cfg["rate"]["asset_delay_seconds"] = 0
+        cfg["rate"]["wait_seconds"] = 0
+        cfgpath = tmp / "config.json"
+        cfgpath.write_text(json.dumps(cfg), encoding="utf-8")
+        try:
+            rc = orchestrator.main([
+                "--engine", "python", "--fast",
+                "--workdir", str(tmp / "work"),
+                "--config", str(cfgpath),
+            ])
+        finally:
+            Crawler.url_for_fetch = orig_c
+            Localizer.url_for_fetch = orig_l
+            httpd.shutdown()
+            httpd.server_close()
+
+        work = tmp / "work"
+        self.assertTrue((work / "site/index.html").is_file())
+        self.assertTrue((work / "logs/crawl-stats.json").is_file())
+        self.assertTrue((work / "informe-localizacion.json").is_file())
+        data = json.loads((work / "informe-verificacion.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["enlaces_locales_rotos"], 0, data["rotos_detalle"][:10])
+        self.assertEqual(data["recursos_externos_pendientes"], 0, data["recursos_externos_detalle"][:10])
+        self.assertEqual(rc, 0)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

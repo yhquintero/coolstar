@@ -126,9 +126,41 @@ def q(path: str) -> str:
     return urllib.parse.quote(path, safe="/%:@&=+$,~!()'")
 
 
+class RobotsCache:
+    """Comprueba robots.txt una vez por host. La usan el rastreador y el localizador."""
+
+    def __init__(self, ua: str, fetch, enabled: bool = True):
+        self.ua, self.fetch, self.enabled = ua, fetch, enabled
+        self._cache: dict[str, object] = {}
+
+    def allowed(self, url: str) -> bool:
+        if not self.enabled:
+            return True
+        u = urllib.parse.urlsplit(url)
+        host = u.netloc.lower()
+        if host not in self._cache:
+            parser = None
+            got = self.fetch(f"{u.scheme}://{host}/robots.txt")
+            if got:
+                from urllib.robotparser import RobotFileParser  # noqa: PLC0415
+                parser = RobotFileParser()
+                try:
+                    parser.parse(got[0].decode("utf-8", "replace").splitlines())
+                except Exception:
+                    parser = None
+            self._cache[host] = parser
+        parser = self._cache[host]
+        if parser is None:
+            return True
+        try:
+            return bool(parser.can_fetch(self.ua, url))
+        except Exception:
+            return True
+
+
 class Localizer:
     def __init__(self, cfg: dict, raw: Path, out: Path, offline: bool = False,
-                 verbose: bool = True):
+                 verbose: bool = True, ignore_robots: bool = False):
         self.cfg = cfg
         self.raw = Path(raw)
         self.out = Path(out)
@@ -152,7 +184,10 @@ class Localizer:
         self.index: dict[tuple[str, str, str], Path] = {}
         # ruta local de salida -> (host, path) de origen, para resolver relativos
         self.origin: dict[Path, tuple[str, str]] = {}
+        self.robots = RobotsCache(self.ua, lambda u: self.fetch(u), enabled=not ignore_robots)
         self.downloaded: list[str] = []
+        self.excluded_links: list[str] = []
+        self.skipped_robots: list[str] = []
         self.failed: list[tuple[str, str]] = []
         self.external: dict[str, int] = {}
         self.auto_hosts: set[str] = set()
@@ -316,6 +351,10 @@ class Localizer:
             return None
 
         internal = host in self.primary or host in self.subs
+        if internal and kind in ("link", "frame", "form"):
+            # el rastreo de páginas es cosa de la fase 1 (que respeta robots.txt);
+            # aquí sólo se completan recursos, nunca se descubren páginas nuevas
+            return None
         if not internal:
             # fuera del sitio sólo se bajan recursos, nunca páginas de navegación
             if kind in ("link", "frame", "form"):
@@ -330,6 +369,9 @@ class Localizer:
                 return None
         url = f"https://{host}{path}" + (f"?{query}" if query else "")
         if self._excluded(url):
+            return None
+        if not self.robots.allowed(url):
+            self.skipped_robots.append(url)
             return None
         got = self.fetch(url)
         if got is None:
@@ -391,8 +433,11 @@ class Localizer:
                 dest = self._out_path(thost, p)
                 self.failed.append((f"https://{thost}{tpath}", "recurso no descargado"))
             elif internal:
-                self.external[thost] = self.external.get(thost, 0) + 1
-                return None
+                # página del propio sitio excluida a propósito (robots, login, APT):
+                # se apunta al sitio real en vez de dejar una ruta local rota
+                live = f"https://{thost}{tpath}" + (f"?{tquery}" if tquery else "") + frag
+                self.excluded_links.append(live)
+                return live
             else:
                 self.external[thost] = self.external.get(thost, 0) + 1
                 return None
@@ -627,6 +672,8 @@ class Localizer:
             "ficheros_modificados": self.files_changed,
             "recursos_descargados_extra": len(self.downloaded),
             "descargas_extra": self.downloaded,
+            "enlaces_excluidos_que_apuntan_al_sitio_real": sorted(set(self.excluded_links)),
+            "omitidos_por_robots": sorted(set(self.skipped_robots)),
             "fallos": self.failed,
             "hosts_externos_restantes": dict(sorted(self.external.items(), key=lambda kv: -kv[1])),
             "hosts_anadidos_automaticamente": sorted(self.auto_hosts),
@@ -648,10 +695,13 @@ def main(argv=None):
     ap.add_argument("--config", type=Path, default=here / "config.json")
     ap.add_argument("--report", type=Path, default=None)
     ap.add_argument("--offline", action="store_true", help="no descargar nada; sólo reescribir")
+    ap.add_argument("--ignore-robots", action="store_true",
+                    help="ignora robots.txt al completar recursos (por defecto se respeta)")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
-    loc = Localizer(cfg, a.raw, a.out, offline=a.offline, verbose=not a.quiet)
+    loc = Localizer(cfg, a.raw, a.out, offline=a.offline, verbose=not a.quiet,
+                    ignore_robots=a.ignore_robots)
     rep = loc.run()
     report_path = a.report or (a.out.parent / "informe-localizacion.json")
     report_path.parent.mkdir(parents=True, exist_ok=True)
