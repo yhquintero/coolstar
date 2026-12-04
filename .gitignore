@@ -1,0 +1,17 @@
+# Copias generadas por el kit de espejado: no deben entrar en Git
+coolstar-offline/
+coolstar-quick/
+mirror/raw/
+mirror/site/
+mirror/logs/
+informe-*.json
+mapa-recursos.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Sistema
+.DS_Store
+Thumbs.db

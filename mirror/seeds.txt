@@ -1,0 +1,13 @@
+# URLs de partida para el rastreo (una por línea; '#' = comentario).
+# El rastreo recursivo descubre el resto; estas semillas garantizan que
+# se incluyen páginas poco enlazadas o "huérfanas".
+https://www.coolstar.org/
+https://www.coolstar.org/iOS.html
+https://www.coolstar.org/chromebook/
+https://www.coolstar.org/chromebook/windows.html
+https://www.coolstar.org/chromebook/windows-install.html
+https://www.coolstar.org/chromebook/macos.html
+https://www.coolstar.org/electra/
+https://www.coolstar.org/electra1112/
+https://www.coolstar.org/publicrepo/
+https://chimera.coolstar.org/
