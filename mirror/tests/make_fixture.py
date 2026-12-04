@@ -266,6 +266,65 @@ def build_server_tree(root: Path):
     binary(root / "fonts.gstatic.com/s/materialicons/v143/flUhRq6tzZclQEJ-Vdg-IuiaDsNc.woff2", "icons")
 
 
+PUBLICREPO = """<!DOCTYPE html>
+<html><head><title>CoolStar's Repo</title><link href="/css.css" rel="stylesheet"></head>
+<body><img src="/coolstar-xlarge.png"><h1>CoolStar's Repo</h1>
+<p>Repo URL: https://coolstar.org/publicrepo/</p></body></html>
+"""
+
+ELECTRA1112 = """<!DOCTYPE html>
+<html><head><title>Electra 11.0-11.1.2</title><link href="../css.css" rel="stylesheet"></head>
+<body><img src="Header.png"><a href="../electra/">Volver</a></body></html>
+"""
+
+SDKS = "<html><head><title>SDKs</title></head><body>Prohibido por robots.txt</body></html>"
+
+LOGIN = "<html><head><title>Login</title></head><body>CoolStar License Manager</body></html>"
+
+
+def build_full_server_tree(root: Path):
+    """Sitio completo servido por HTTP, para probar el rastreador en Python.
+
+    Incluye lo que el rastreo debe respetar o excluir: robots.txt, el repositorio
+    APT y la zona con login.
+    """
+    import shutil
+    import tempfile
+
+    tmp = Path(tempfile.mkdtemp(prefix="fixture-raw-"))
+    try:
+        build_raw(tmp)
+        for hostdir in tmp.iterdir():
+            if hostdir.is_dir():
+                shutil.copytree(hostdir, root / hostdir.name, dirs_exist_ok=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    build_server_tree(root)
+
+    w = root / "www.coolstar.org"
+    write(w / "robots.txt", "User-agent: *\nDisallow: /sdks.html\nDisallow: /privado/\n")
+    write(w / "sdks.html", SDKS)
+    write(w / "privado/index.html", "<html><body>No rastrear</body></html>")
+    write(w / "publicrepo/index.html", PUBLICREPO)
+    binary(w / "coolstar-xlarge.png", "xlarge")
+    binary(w / "publicrepo/Packages.gz", "packages")
+    binary(w / "publicrepo/debs/ejemplo_1.0_iphoneos-arm.deb", "deb")
+    write(w / "chromebook/driverlicense/login.html", LOGIN)
+    write(w / "electra1112/index.html", ELECTRA1112)
+    binary(w / "electra1112/Header.png", "header")
+    # Google Fonts se sirve sin extensión y con query, como en el sitio real
+    write(root / "fonts.googleapis.com/css", GFONTS_CSS)
+    write(root / "fonts.googleapis.com/icon",
+          "@font-face{font-family:'Material Icons';src:url(https://fonts.gstatic.com/s/materialicons/v143/flUhRq6tzZclQEJ-Vdg-IuiaDsNc.woff2) format('woff2');}")
+    # la portada enlaza a las zonas que deben quedar excluidas
+    write(w / "index.html", ROOT_INDEX.replace(
+        '<a href="https://www.coolstar.org/chromebook/">Chromebooks</a>',
+        '<a href="https://www.coolstar.org/chromebook/">Chromebooks</a>\n'
+        '<a href="/publicrepo/">Repo</a> · <a href="/sdks.html">SDKs</a> · '
+        '<a href="/privado/">Privado</a> · '
+        '<a href="https://coolstar.org/chromebook/driverlicense/">Licencias</a>'))
+
+
 if __name__ == "__main__":
     import sys
     dest = Path(sys.argv[1] if len(sys.argv) > 1 else "fixture")
