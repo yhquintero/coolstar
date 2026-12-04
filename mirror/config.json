@@ -1,0 +1,75 @@
+{
+  "_comentario": "Configuración del espejado de coolstar.org. Editable sin tocar el código.",
+
+  "canonical_host": "www.coolstar.org",
+  "primary_hosts": ["www.coolstar.org", "coolstar.org"],
+  "site_subdomains": ["chimera.coolstar.org"],
+
+  "asset_hosts": [
+    "cdnjs.cloudflare.com",
+    "code.jquery.com",
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "cdn.jsdelivr.net",
+    "maxcdn.bootstrapcdn.com",
+    "stackpath.bootstrapcdn.com",
+    "ajax.googleapis.com",
+    "use.fontawesome.com",
+    "unpkg.com"
+  ],
+
+  "asset_only_hosts": [
+    "chimera.sh",
+    "i.imgur.com",
+    "github.com",
+    "avatars.githubusercontent.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com"
+  ],
+
+  "_comentario_wget": "Hosts que wget puede rastrear. Los CDN sólo contienen ficheros sueltos, así que no hay explosión de rastreo. github.com NO se rastrea (sólo se bajan imágenes concretas en la fase de localización).",
+  "wget_extra_hosts": [
+    "cdnjs.cloudflare.com",
+    "code.jquery.com",
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "cdn.jsdelivr.net",
+    "maxcdn.bootstrapcdn.com",
+    "ajax.googleapis.com"
+  ],
+
+  "reject_regex": [
+    "/publicrepo/.+",
+    "/chromebook/driverlicense/",
+    "/chromebook/updater/",
+    "/sdks\\.html",
+    "/cdn-cgi/",
+    "\\?device=",
+    "\\.(deb|udeb|ddeb)(\\?|$)",
+    "\\.(xcf|psd)(\\?|$)",
+    "/(Packages|Sources|Release|InRelease|Contents-[a-z0-9_]+)(\\.gz|\\.bz2|\\.xz|\\.lzma)?$"
+  ],
+
+  "strip_tracking": true,
+  "tracking_url_patterns": [
+    "cloudflareinsights.com/beacon",
+    "google-analytics.com/",
+    "googletagmanager.com/",
+    "doubleclick.net/"
+  ],
+
+  "rate": {
+    "wait_seconds": 1.0,
+    "random_wait": true,
+    "limit_rate": "400k",
+    "asset_delay_seconds": 0.4,
+    "timeout_seconds": 30,
+    "tries": 3
+  },
+
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+
+  "max_asset_bytes": 262144000,
+
+  "seeds_file": "seeds.txt"
+}
